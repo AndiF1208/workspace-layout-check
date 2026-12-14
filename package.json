@@ -1,0 +1,13 @@
+{
+  "name": "workspace-layout-check",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI that audits a developer workspace folder against a declared JSON layout: required root folders, no symlinks, no loose files, naming rules.",
+  "type": "module",
+  "bin": { "workspace-layout-check": "workspace-layout-check.mjs" },
+  "files": ["workspace-layout-check.mjs", "workspace-layout.example.json"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=18" },
+  "keywords": ["workspace", "folder-structure", "directory-layout", "lint", "audit", "monorepo", "symlink", "cli", "zero-dependency"],
+  "repository": { "type": "git", "url": "git+https://github.com/AndiF1208/workspace-layout-check.git" },
+  "license": "MIT"
+}

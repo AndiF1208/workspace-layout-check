@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import process from "node:process";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { auditWorkspace, parseConfig } from "../workspace-layout-check.mjs";
+
+const example = parseConfig(JSON.parse(await readFile(new URL("../workspace-layout.example.json", import.meta.url), "utf8")));
+
+async function tree(layout) {
+  const root = await mkdtemp(path.join(tmpdir(), "wlc-"));
+  for (const [relative, kind] of Object.entries(layout)) {
+    const target = path.join(root, relative);
+    await mkdir(path.dirname(target), { recursive: true });
+    if (kind === "dir") await mkdir(target, { recursive: true });
+    else if (kind.startsWith("link:")) await symlink(path.join(root, kind.slice(5)), target);
+    else await writeFile(target, kind);
+  }
+  return root;
+}
+
+const clean = {
+  "apps/budget_tracker": "dir",
+  "apps/LegacyApp": "dir",
+  "websites/example.com": "dir",
+  "websites/README.md": "x",
+  "tools/linter": "dir",
+  "tools/.gitignore": "x",
+  "scripts/backup": "dir",
+  "secrets/anything-goes.txt": "x",
+  "workspace-layout.json": "{}",
+  ".DS_Store": "x",
+};
+
+test("a tree that matches the layout passes", async (t) => {
+  const root = await tree(clean);
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const report = await auditWorkspace(root, example);
+  assert.equal(report.status, "PASS");
+  assert.deepEqual(report.violations, []);
+});
+
+test("every violation kind is reported with its path", async (t) => {
+  const root = await tree({
+    ...clean,
+    "notes.txt": "x",
+    "apps/My App": "dir",
+    "apps/shortcut": "link:tools/linter",
+    "websites/example-site.com": "dir",
+    "websites/example.com-site": "dir",
+    "tools/todo.md": "x",
+    "scripts/run.sh": "x",
+    "secrets/nested": "dir",
+  });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await rm(path.join(root, "secrets"), { recursive: true });
+  await writeFile(path.join(root, "secrets"), "not a directory");
+  await rm(path.join(root, "scripts/backup"), { recursive: true });
+  const report = await auditWorkspace(root, example);
+  assert.equal(report.status, "FAIL");
+  assert.deepEqual(report.violations.map(({ code, path: p }) => `${code} ${p}`), [
+    "UNEXPECTED_ROOT_ENTRY notes.txt",
+    "NAME_INVALID apps/My App",
+    "SYMLINK_FORBIDDEN apps/shortcut",
+    "NAME_INVALID websites/example.com-site",
+    "LOOSE_FILE tools/todo.md",
+    "LOOSE_FILE scripts/run.sh",
+    "ROOT_NOT_PHYSICAL_DIRECTORY secrets",
+  ]);
+});
+
+test("a missing root and a symlinked root fail", async (t) => {
+  const root = await tree({ "apps/a": "dir", "real_tools": "dir", "tools": "link:real_tools", "websites": "dir", "scripts": "dir" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const codes = (await auditWorkspace(root, example)).violations.map(({ code, path: p }) => `${code} ${p}`);
+  assert.deepEqual(codes, [
+    "UNEXPECTED_ROOT_ENTRY real_tools",
+    "ROOT_NOT_PHYSICAL_DIRECTORY tools",
+    "MISSING_ROOT secrets",
+  ]);
+});
+
+test("invalid configs are rejected before any audit", () => {
+  assert.throws(() => parseConfig({}), /config.roots/);
+  assert.throws(() => parseConfig({ roots: { "a/b": null } }), /invalid root name/);
+  assert.throws(() => parseConfig({ roots: { a: { namePattern: "(" } } }), /not a valid regular expression/);
+  assert.throws(() => parseConfig({ roots: { a: { allowFiles: "x" } } }), /array of strings/);
+});
+
+test("unknown keys and non-portable root names are rejected", () => {
+  assert.throws(() => parseConfig({ roots: { a: { namePatern: "x" } } }), /unknown key\(s\): namePatern/);
+  assert.throws(() => parseConfig({ roots: {}, rule: 1 }), /unknown key\(s\): rule/);
+  for (const name of ["a\\b", "a:b", "nul\0", ".", ""]) assert.throws(() => parseConfig({ roots: { [name]: null } }), /invalid root name/);
+});
+
+test("a declared root must match the listed name exactly", async (t) => {
+  const root = await tree({ "Apps/x": "dir" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const codes = (await auditWorkspace(root, parseConfig({ roots: { apps: null } }))).violations.map(({ code, path: p }) => `${code} ${p}`);
+  assert.deepEqual(codes, ["UNEXPECTED_ROOT_ENTRY Apps", "MISSING_ROOT apps"]);
+});
+
+// CLI: run the real executable as a subprocess.
+const cli = fileURLToPath(new URL("../workspace-layout-check.mjs", import.meta.url));
+function run(args, cwd) {
+  return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+}
+
+test("CLI exit codes, JSON, argument and config errors", async (t) => {
+  const root = await tree(clean);
+  const examplePath = fileURLToPath(new URL("../workspace-layout.example.json", import.meta.url));
+  await writeFile(path.join(root, "workspace-layout.json"), await readFile(examplePath));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  let result = run(["--root", root]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^PASS /);
+
+  await writeFile(path.join(root, "tools", "line\nbreak.md"), "x");
+  result = run(["--root", root, "--json"]);
+  assert.equal(result.status, 1);
+  assert.equal(JSON.parse(result.stdout).violations[0].path, "tools/line\nbreak.md");
+  result = run(["--root", root]);
+  assert.match(result.stdout, /tools\/line\\u000abreak\.md/);
+
+  assert.equal(run(["--config", "--json"]).status, 2);
+  assert.equal(run(["--bogus"]).status, 2);
+  assert.equal(run(["--help"]).status, 0);
+  assert.equal(run(["--root", root, "--config", path.join(root, "missing.json")]).status, 2);
+  await writeFile(path.join(root, "bad.json"), "{\"roots\": {\"a\": {\"namePatern\": \"x\"}}}");
+  result = run(["--root", root, "--config", path.join(root, "bad.json")]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /unknown key/);
+});
+
+test("CLI reports an invalid audit root the same way with or without a config", async (t) => {
+  const dir = await tree({ "file.txt": "x", "real": "dir", "link": "link:real" });
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const target of ["file.txt", "link", "missing"]) {
+    for (const extra of [[], ["--config", "/nonexistent.json"]]) {
+      const result = run(["--root", path.join(dir, target), "--json", ...extra]);
+      assert.equal(result.status, 1, `${target} ${extra}`);
+      assert.equal(JSON.parse(result.stdout).violations[0].code, "ROOT_NOT_PHYSICAL_DIRECTORY");
+    }
+  }
+});
+
+test("CLI starts through a symlinked bin and stays silent when imported", async (t) => {
+  const dir = await tree(clean);
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await symlink(cli, path.join(dir, "bin-link"));
+  const viaLink = spawnSync(process.execPath, [path.join(dir, "bin-link"), "--help"], { encoding: "utf8" });
+  assert.equal(viaLink.status, 0);
+  assert.match(viaLink.stdout, /^Usage:/);
+  const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(cli).href)})`], { encoding: "utf8" });
+  assert.equal(imported.status, 0, imported.stderr);
+  assert.equal(imported.stdout, "");
+});

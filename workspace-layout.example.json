@@ -1,0 +1,18 @@
+{
+  "ignore": [".DS_Store", "workspace-layout.json"],
+  "roots": {
+    "apps": {
+      "namePattern": "^[a-z0-9]+(?:_[a-z0-9]+)*$",
+      "allowNames": ["LegacyApp"]
+    },
+    "websites": {
+      "namePattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$",
+      "allowFiles": ["README.md"]
+    },
+    "tools": {
+      "allowFiles": [".gitignore", "README.md"]
+    },
+    "scripts": {},
+    "secrets": null
+  }
+}
