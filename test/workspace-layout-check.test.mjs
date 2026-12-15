@@ -83,6 +83,16 @@ test("a missing root and a symlinked root fail", async (t) => {
   ]);
 });
 
+test("a POSIX root suffix does not make a symlink physical", { skip: process.platform === "win32" }, async (t) => {
+  const root = await tree({ real: "dir", link: "link:real" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = parseConfig({ roots: {} });
+  for (const suffix of ["/", "/.", "/./"]) {
+    const report = await auditWorkspace(path.join(root, "link") + suffix, config);
+    assert.equal(report.violations[0]?.code, "ROOT_NOT_PHYSICAL_DIRECTORY");
+  }
+});
+
 test("invalid configs are rejected before any audit", () => {
   assert.throws(() => parseConfig({}), /config.roots/);
   assert.throws(() => parseConfig({ roots: { "a/b": null } }), /invalid root name/);
@@ -101,6 +111,14 @@ test("a declared root must match the listed name exactly", async (t) => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const codes = (await auditWorkspace(root, parseConfig({ roots: { apps: null } }))).violations.map(({ code, path: p }) => `${code} ${p}`);
   assert.deepEqual(codes, ["UNEXPECTED_ROOT_ENTRY Apps", "MISSING_ROOT apps"]);
+});
+
+test("an ignore rule preserves a leading BOM in a filename", async (t) => {
+  const root = await tree({ "tools/\ufeffloose.txt": "x" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const config = parseConfig({ ignore: ["loose.txt"], roots: { tools: {} } });
+  const { violations } = await auditWorkspace(root, config);
+  assert.deepEqual(violations.map(({ code, path }) => [code, path]), [["LOOSE_FILE", "tools/\ufeffloose.txt"]]);
 });
 
 // CLI: run the real executable as a subprocess.
@@ -167,7 +185,9 @@ test("names that are not valid UTF-8 are reported, not decoded", async (t) => {
 test("CLI reports an invalid audit root the same way with or without a config", async (t) => {
   const dir = await tree({ "file.txt": "x", "real": "dir", "link": "link:real" });
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const target of ["file.txt", "link", "missing", "missing/..", "file.txt/x"]) {
+  const targets = ["file.txt", "link", "missing", "file.txt/x"];
+  if (process.platform !== "win32") targets.push("missing/.."); // Windows resolves ".." before lookup.
+  for (const target of targets) {
     for (const extra of [[], ["--config", "/nonexistent.json"]]) {
       const result = run(["--root", dir + path.sep + target, "--json", ...extra]); // raw: path.join would drop "missing/.."
       assert.equal(result.status, 1, `${target} ${extra}`);

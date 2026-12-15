@@ -21,7 +21,7 @@ FAIL /home/you/code (4 violations)
 - **Naming rules.** An optional regular expression per root, for example lowercase `snake_case` project folders or real domain names for website folders. `allowNames` lets existing exceptions through until you rename them.
 - **Read-only.** It never moves, renames or deletes anything.
 - **Zero dependencies.** One file, Node.js 18 or newer, no `npm install`.
-- **CI friendly.** Exit code `0` on pass, `1` on violations, `2` on a usage, config or I/O error (then no report is printed). `--json` prints a machine-readable report.
+- **CI friendly.** Exit code `0` on pass, `1` on violations, `2` on a usage, config or I/O error. `--json` prints a machine-readable report.
 
 ## Install
 
@@ -46,7 +46,7 @@ workspace-layout-check [--root DIR] [--config FILE] [--json]
   --json         print the full report as JSON
 
 Exit codes: 0 PASS, 1 FAIL (violations found),
-            2 usage, config or I/O error (no report is printed).
+            2 usage, config or I/O error.
 ```
 
 ## Configuration
@@ -132,11 +132,11 @@ This needs a committed `workspace-layout.json` at the repository root. A checkou
 - It audits a tree that is not being changed at the same time. A folder swapped for a symlink in the middle of a run can be missed.
 - `namePattern` is a JavaScript regular expression from your own config. Treat the config as trusted code: a badly written pattern can be slow. `allowNames` is checked before the pattern.
 - A path that starts with `-` is passed as `./-name`.
-- Pass `--root` without a trailing `/` or `/.`. With those spellings the operating system follows a symlinked root before the check sees it. On Windows, `..` segments are resolved by the system before the check.
-- The config is checked to be a regular file and then read. Like the tree, it is assumed not to be replaced during the run. Write it as UTF-8.
-- Paths and names are expected to be UTF-8. Names that are not valid UTF-8 are reported as `UNREADABLE_ENTRY`, but two such names can look the same in the report. A leading byte-order mark (U+FEFF) in a name is not told apart from the name without it.
+- On Windows, `..` segments are resolved by the system before the check.
+- The config is read through a handle checked against the original regular file. Write it as UTF-8 and keep its contents stable during the audit.
+- Paths and names are expected to be UTF-8. Names that are not valid UTF-8 are reported as `UNREADABLE_ENTRY`, but two such names can look the same in the report.
 - Root names in the config are checked against the common Windows rules (reserved characters, device names, trailing dot or space). Not every Unicode control character is rejected.
-- If the output pipe closes early (for example `| head`), the exit code is not guaranteed to be `2`.
+- Errors detected before report output leave stdout empty. An output error may leave a partial report.
 
 ## FAQ
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // workspace-layout-check: audit a folder against a declared layout (JSON config).
 // Zero dependencies. Node.js >= 18.
-import { realpathSync } from "node:fs";
-import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { constants, realpathSync } from "node:fs";
+import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ const RULE_KEYS = new Set(["allowFiles", "allowNames", "namePattern"]);
 // One portable path component: no separators, control or Windows-reserved characters,
 // no trailing dot or space (this also excludes "." and ".."), no Windows device names.
 const INVALID_ROOT_NAME = /[\/\\<>:"|?*\u0000-\u001f]|[. ]$|^$|^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(?:\..*)?$/iu;
-const UTF8 = new TextDecoder("utf-8", { fatal: true });
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const USAGE = `Usage: workspace-layout-check [--root DIR] [--config FILE] [--json]
 
   --root DIR     folder to audit (default: current directory)
@@ -22,7 +22,7 @@ const USAGE = `Usage: workspace-layout-check [--root DIR] [--config FILE] [--jso
   --json         print the full report as JSON
 
 Exit codes: 0 PASS, 1 FAIL (violations found),
-            2 usage, config or I/O error (no report is printed).`;
+            2 usage, config or I/O error.`;
 
 function violation(code, relativePath, detail) {
   return { code, path: relativePath, detail };
@@ -97,13 +97,23 @@ function parseConfig(raw) {
 
 async function loadConfig(file) {
   let observed;
-  try { observed = await lstat(file); }
+  try { observed = await lstat(file, { bigint: true }); }
   catch (error) { throw new TypeError(`cannot read config ${file}: ${error.code || error.message}`); }
   if (!observed.isFile()) throw new TypeError(`config ${file} must be a regular file, not a symlink or special file`);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let handle;
   let raw;
-  try { raw = JSON.parse(await readFile(file, "utf8")); }
+  try {
+    handle = await open(file, flags);
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== observed.dev || opened.ino !== observed.ino) {
+      throw new TypeError("config changed before it could be read");
+    }
+    raw = JSON.parse(await handle.readFile("utf8"));
+  }
   // Never echo parse details: they can quote the file's contents.
   catch (error) { throw new TypeError(`invalid config ${file}: ${error instanceof SyntaxError ? "not valid JSON" : error.code || error.message}`); }
+  finally { await handle?.close(); }
   try { return parseConfig(raw); }
   catch (error) { throw new TypeError(`invalid config ${file}: ${error.message}`); }
 }
@@ -112,7 +122,13 @@ async function loadConfig(file) {
 // normalization (path.resolve would turn "missing/.." into an existing folder), then use its real path.
 async function physicalRoot(root) {
   const top = await identity(root);
-  return top && !top.isSymbolicLink() && top.isDirectory() ? realpath(root) : null;
+  if (!top?.isDirectory()) return null;
+  if (process.platform !== "win32") {
+    // A terminal slash or "/." can make lstat follow the final symlink.
+    const namedRoot = root.replace(/(?:\/\.?)+$/, "");
+    if (namedRoot && namedRoot !== root && !(await identity(namedRoot))?.isDirectory()) return null;
+  }
+  return realpath(root);
 }
 
 function makeReport(absoluteRoot, violations) {
@@ -233,7 +249,12 @@ function startedAsCli() {
 }
 
 if (startedAsCli()) {
-  main().then((code) => { process.exitCode = code; });
+  let outputFailed = false;
+  process.stdout.on("error", () => {
+    outputFailed = true;
+    process.exitCode = 2;
+  });
+  main().then((code) => { process.exitCode = outputFailed ? 2 : code; });
 }
 
 export { auditWorkspace, loadConfig, main, parseConfig };
