@@ -1,5 +1,7 @@
 # workspace-layout-check
 
+[![CI](https://github.com/AndiF1208/workspace-layout-check/actions/workflows/ci.yml/badge.svg)](https://github.com/AndiF1208/workspace-layout-check/actions/workflows/ci.yml)
+
 **A zero-dependency Node.js CLI that checks a developer workspace folder against a declared layout.** You list the top-level folders you want in a JSON file. It reports anything that breaks the layout: unexpected root entries, missing folders, symlinks, loose files, and project names that don't match your naming rule.
 
 Run it by hand, from a cron job, or in CI so a shared projects folder (`~/Developer`, `~/code`, a monorepo root, a NAS share) stays tidy without anyone policing it.
