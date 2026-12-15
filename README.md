@@ -132,6 +132,11 @@ This needs a committed `workspace-layout.json` at the repository root. A checkou
 - It audits a tree that is not being changed at the same time. A folder swapped for a symlink in the middle of a run can be missed.
 - `namePattern` is a JavaScript regular expression from your own config. Treat the config as trusted code: a badly written pattern can be slow. `allowNames` is checked before the pattern.
 - A path that starts with `-` is passed as `./-name`.
+- Pass `--root` without a trailing `/` or `/.`. With those spellings the operating system follows a symlinked root before the check sees it. On Windows, `..` segments are resolved by the system before the check.
+- The config is checked to be a regular file and then read. Like the tree, it is assumed not to be replaced during the run. Write it as UTF-8.
+- Paths and names are expected to be UTF-8. Names that are not valid UTF-8 are reported as `UNREADABLE_ENTRY`, but two such names can look the same in the report. A leading byte-order mark (U+FEFF) in a name is not told apart from the name without it.
+- Root names in the config are checked against the common Windows rules (reserved characters, device names, trailing dot or space). Not every Unicode control character is rejected.
+- If the output pipe closes early (for example `| head`), the exit code is not guaranteed to be `2`.
 
 ## FAQ
 
