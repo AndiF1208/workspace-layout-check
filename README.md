@@ -21,7 +21,7 @@ FAIL /home/you/code (4 violations)
 - **Naming rules.** An optional regular expression per root, for example lowercase `snake_case` project folders or real domain names for website folders. `allowNames` lets existing exceptions through until you rename them.
 - **Read-only.** It never moves, renames or deletes anything.
 - **Zero dependencies.** One file, Node.js 18 or newer, no `npm install`.
-- **CI friendly.** Exit code `0` on pass, `1` on violations, `2` on a usage or config error. `--json` prints a machine-readable report.
+- **CI friendly.** Exit code `0` on pass, `1` on violations, `2` on a usage, config or I/O error (then no report is printed). `--json` prints a machine-readable report.
 
 ## Install
 
@@ -44,11 +44,14 @@ workspace-layout-check [--root DIR] [--config FILE] [--json]
   --root DIR     folder to audit (default: current directory)
   --config FILE  layout config (default: DIR/workspace-layout.json)
   --json         print the full report as JSON
+
+Exit codes: 0 PASS, 1 FAIL (violations found),
+            2 usage, config or I/O error (no report is printed).
 ```
 
 ## Configuration
 
-Put a `workspace-layout.json` in the folder you want to audit, or pass `--config`. Start from [`workspace-layout.example.json`](workspace-layout.example.json):
+Put a `workspace-layout.json` in the folder you want to audit, or pass `--config`. The config must be a regular file, not a symlink. Start from [`workspace-layout.example.json`](workspace-layout.example.json):
 
 ```json
 {
@@ -91,7 +94,7 @@ Unknown keys are rejected, so a typo such as `namePatern` fails with exit code `
 | `SYMLINK_FORBIDDEN` | A symlink inside a checked root. |
 | `LOOSE_FILE` | A file inside a checked root that is not in `allowFiles`. |
 | `NAME_INVALID` | A subfolder whose name fails `namePattern` and is not in `allowNames`. |
-| `UNREADABLE_ENTRY` | A listed entry that cannot be opened by name, for example a file name that is not valid UTF-8. |
+| `UNREADABLE_ENTRY` | An entry whose name is not valid UTF-8, or that disappeared during the audit. |
 
 JSON output (`--json`):
 
@@ -142,7 +145,7 @@ Linters check code or file names inside one project. `workspace-layout-check` ch
 A symlinked folder makes one project reachable under two paths. Tools then index it twice, backups may follow or skip it, and scripts can write to the wrong place. The check pushes you to keep one physical path per project. If a root may contain links, set it to `null` and its contents are not checked.
 
 ### Does it change or delete files?
-No. It only reads directory listings with `lstat` and prints a report.
+No. It reads the config file and directory listings (`readdir`, `lstat`) and prints a report. Nothing is written.
 
 ### Does it scan recursively?
 No. It checks the audited folder and the direct contents of each declared root. That keeps it fast on large workspaces and leaves each project's inner layout to the project itself.

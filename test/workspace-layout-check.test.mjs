@@ -93,7 +93,7 @@ test("invalid configs are rejected before any audit", () => {
 test("unknown keys and non-portable root names are rejected", () => {
   assert.throws(() => parseConfig({ roots: { a: { namePatern: "x" } } }), /unknown key\(s\): namePatern/);
   assert.throws(() => parseConfig({ roots: {}, rule: 1 }), /unknown key\(s\): rule/);
-  for (const name of ["a\\b", "a:b", "nul\0", ".", ""]) assert.throws(() => parseConfig({ roots: { [name]: null } }), /invalid root name/);
+  for (const name of ["a\\b", "a:b", "nul\0", "x\u0001", ".", "..", "", "a.", "a ", "NUL.txt", "com1", "lpt\u00b9"]) assert.throws(() => parseConfig({ roots: { [name]: null } }), /invalid root name/);
 });
 
 test("a declared root must match the listed name exactly", async (t) => {
@@ -119,12 +119,17 @@ test("CLI exit codes, JSON, argument and config errors", async (t) => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^PASS /);
 
-  await writeFile(path.join(root, "tools", "line\nbreak.md"), "x");
-  result = run(["--root", root, "--json"]);
-  assert.equal(result.status, 1);
-  assert.equal(JSON.parse(result.stdout).violations[0].path, "tools/line\nbreak.md");
-  result = run(["--root", root]);
-  assert.match(result.stdout, /tools\/line\\u000abreak\.md/);
+  if (process.platform !== "win32") {
+    await writeFile(path.join(root, "tools", "line\nbreak.md"), "x");
+    result = run(["--root", root, "--json"]);
+    assert.equal(result.status, 1);
+    assert.equal(JSON.parse(result.stdout).violations[0].path, "tools/line\nbreak.md");
+    result = run(["--root", root]);
+    assert.match(result.stdout, /tools\/line\\u000abreak\.md/);
+  }
+  result = run(["--bo\u202egus\\u000a"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--bo\\u202egus\\\\u000a/);
 
   assert.equal(run(["--config", "--json"]).status, 2);
   assert.equal(run(["--bogus"]).status, 2);
@@ -134,14 +139,37 @@ test("CLI exit codes, JSON, argument and config errors", async (t) => {
   result = run(["--root", root, "--config", path.join(root, "bad.json")]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /unknown key/);
+
+  await writeFile(path.join(root, "broken.json"), "CONFIG-BODY-MARKER {");
+  result = run(["--root", root, "--config", path.join(root, "broken.json")]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /not valid JSON/);
+  assert.doesNotMatch(result.stderr, /CONFIG-BODY-MARKER/);
+
+  await rm(path.join(root, "workspace-layout.json"));
+  await symlink(examplePath, path.join(root, "workspace-layout.json"));
+  result = run(["--root", root]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /must be a regular file/);
+});
+
+test("names that are not valid UTF-8 are reported, not decoded", async (t) => {
+  const root = await tree({ "tools/ok": "dir" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  try { await writeFile(Buffer.concat([Buffer.from(path.join(root, "tools") + path.sep), Buffer.from([0x62, 0xff])]), "x"); }
+  catch { t.skip("this file system rejects invalid UTF-8 names"); return; }
+  await writeFile(path.join(root, "tools", "b\ufffd"), "x");
+  const config = parseConfig({ ignore: ["b\ufffd"], roots: { tools: {} } });
+  const codes = (await auditWorkspace(root, config)).violations.map(({ code }) => code);
+  assert.deepEqual(codes, ["UNREADABLE_ENTRY"]);
 });
 
 test("CLI reports an invalid audit root the same way with or without a config", async (t) => {
   const dir = await tree({ "file.txt": "x", "real": "dir", "link": "link:real" });
   t.after(() => rm(dir, { recursive: true, force: true }));
-  for (const target of ["file.txt", "link", "missing"]) {
+  for (const target of ["file.txt", "link", "missing", "missing/..", "file.txt/x"]) {
     for (const extra of [[], ["--config", "/nonexistent.json"]]) {
-      const result = run(["--root", path.join(dir, target), "--json", ...extra]);
+      const result = run(["--root", dir + path.sep + target, "--json", ...extra]); // raw: path.join would drop "missing/.."
       assert.equal(result.status, 1, `${target} ${extra}`);
       assert.equal(JSON.parse(result.stdout).violations[0].code, "ROOT_NOT_PHYSICAL_DIRECTORY");
     }
@@ -152,9 +180,11 @@ test("CLI starts through a symlinked bin and stays silent when imported", async 
   const dir = await tree(clean);
   t.after(() => rm(dir, { recursive: true, force: true }));
   await symlink(cli, path.join(dir, "bin-link"));
-  const viaLink = spawnSync(process.execPath, [path.join(dir, "bin-link"), "--help"], { encoding: "utf8" });
-  assert.equal(viaLink.status, 0);
-  assert.match(viaLink.stdout, /^Usage:/);
+  for (const flags of [[], ["--preserve-symlinks-main"]]) {
+    const viaLink = spawnSync(process.execPath, [...flags, path.join(dir, "bin-link"), "--help"], { encoding: "utf8" });
+    assert.equal(viaLink.status, 0);
+    assert.match(viaLink.stdout, /^Usage:/);
+  }
   const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(pathToFileURL(cli).href)})`], { encoding: "utf8" });
   assert.equal(imported.status, 0, imported.stderr);
   assert.equal(imported.stdout, "");

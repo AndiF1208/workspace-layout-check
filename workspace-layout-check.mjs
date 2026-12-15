@@ -2,7 +2,7 @@
 // workspace-layout-check: audit a folder against a declared layout (JSON config).
 // Zero dependencies. Node.js >= 18.
 import { realpathSync } from "node:fs";
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -11,15 +11,18 @@ const SCHEMA = "workspace-layout-check/1";
 const CONFIG_NAME = "workspace-layout.json";
 const CONFIG_KEYS = new Set(["ignore", "roots"]);
 const RULE_KEYS = new Set(["allowFiles", "allowNames", "namePattern"]);
-// One portable path component: no separators, NUL, Windows-reserved characters or dot names.
-const INVALID_ROOT_NAME = /[\/\\\0<>:"|?*]|^\.{1,2}$|^$/;
+// One portable path component: no separators, control or Windows-reserved characters,
+// no trailing dot or space (this also excludes "." and ".."), no Windows device names.
+const INVALID_ROOT_NAME = /[\/\\<>:"|?*\u0000-\u001f]|[. ]$|^$|^(?:con|prn|aux|nul|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])(?:\..*)?$/iu;
+const UTF8 = new TextDecoder("utf-8", { fatal: true });
 const USAGE = `Usage: workspace-layout-check [--root DIR] [--config FILE] [--json]
 
   --root DIR     folder to audit (default: current directory)
   --config FILE  layout config (default: DIR/${CONFIG_NAME})
   --json         print the full report as JSON
 
-Exit codes: 0 PASS, 1 FAIL (violations found), 2 usage or config error.`;
+Exit codes: 0 PASS, 1 FAIL (violations found),
+            2 usage, config or I/O error (no report is printed).`;
 
 function violation(code, relativePath, detail) {
   return { code, path: relativePath, detail };
@@ -28,13 +31,26 @@ function violation(code, relativePath, detail) {
 async function identity(target) {
   try { return await lstat(target); }
   catch (error) {
-    if (error?.code === "ENOENT") return null;
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return null;
     throw error;
   }
 }
 
+// Read names as raw bytes: a name that is not valid UTF-8 is reported, never decoded lossily,
+// so it cannot collide with a real name or be skipped by an ignore entry.
 async function entries(target) {
-  return (await readdir(target)).sort((left, right) => left.localeCompare(right, "en"));
+  const valid = [];
+  const invalid = [];
+  for (const raw of await readdir(target, { encoding: "buffer" })) {
+    try { valid.push(UTF8.decode(raw)); }
+    catch { invalid.push(raw.toString("utf8")); }
+  }
+  const byName = (left, right) => left.localeCompare(right, "en");
+  return { valid: valid.sort(byName), invalid: invalid.sort(byName) };
+}
+
+function undecodable(relativePath) {
+  return violation("UNREADABLE_ENTRY", relativePath, "entry name is not valid UTF-8; rename it");
 }
 
 function stringList(value, where) {
@@ -80,17 +96,23 @@ function parseConfig(raw) {
 }
 
 async function loadConfig(file) {
-  let text;
-  try { text = await readFile(file, "utf8"); }
+  let observed;
+  try { observed = await lstat(file); }
   catch (error) { throw new TypeError(`cannot read config ${file}: ${error.code || error.message}`); }
-  try { return parseConfig(JSON.parse(text)); }
+  if (!observed.isFile()) throw new TypeError(`config ${file} must be a regular file, not a symlink or special file`);
+  let raw;
+  try { raw = JSON.parse(await readFile(file, "utf8")); }
+  // Never echo parse details: they can quote the file's contents.
+  catch (error) { throw new TypeError(`invalid config ${file}: ${error instanceof SyntaxError ? "not valid JSON" : error.code || error.message}`); }
+  try { return parseConfig(raw); }
   catch (error) { throw new TypeError(`invalid config ${file}: ${error.message}`); }
 }
 
-// The audited folder itself must be a real directory, checked before anything inside it is read.
-async function rootIsPhysicalDirectory(absoluteRoot) {
-  const top = await identity(absoluteRoot);
-  return Boolean(top && !top.isSymbolicLink() && top.isDirectory());
+// The audited folder itself must be a real directory. Check the path exactly as given, before any
+// normalization (path.resolve would turn "missing/.." into an existing folder), then use its real path.
+async function physicalRoot(root) {
+  const top = await identity(root);
+  return top && !top.isSymbolicLink() && top.isDirectory() ? realpath(root) : null;
 }
 
 function makeReport(absoluteRoot, violations) {
@@ -102,12 +124,14 @@ function rootFailure(absoluteRoot) {
 }
 
 async function auditRootChildren(root, name, rule, ignore, violations) {
-  for (const child of await entries(path.join(root, name))) {
+  const listing = await entries(path.join(root, name));
+  for (const child of listing.invalid) violations.push(undecodable(`${name}/${child}`));
+  for (const child of listing.valid) {
     if (ignore.has(child)) continue;
     const relativePath = `${name}/${child}`;
     const observed = await identity(path.join(root, relativePath));
     if (!observed) {
-      violations.push(violation("UNREADABLE_ENTRY", relativePath, "listed entry cannot be opened by name (undecodable name or removed during the audit)"));
+      violations.push(violation("UNREADABLE_ENTRY", relativePath, "entry was removed during the audit"));
     } else if (observed.isSymbolicLink()) {
       violations.push(violation("SYMLINK_FORBIDDEN", relativePath, "use the physical original path instead of a link"));
     } else if (observed.isDirectory()) {
@@ -121,12 +145,14 @@ async function auditRootChildren(root, name, rule, ignore, violations) {
 }
 
 async function auditWorkspace(root, config) {
-  const absoluteRoot = path.resolve(root);
-  if (!await rootIsPhysicalDirectory(absoluteRoot)) return rootFailure(absoluteRoot);
+  const absoluteRoot = await physicalRoot(root);
+  if (!absoluteRoot) return rootFailure(path.resolve(root));
 
   const violations = [];
   // Exact names from the listing: on case-insensitive volumes "Apps" must not satisfy a declared "apps".
-  const listed = new Set(await entries(absoluteRoot));
+  const listing = await entries(absoluteRoot);
+  for (const name of listing.invalid) violations.push(undecodable(name));
+  const listed = new Set(listing.valid);
   for (const name of listed) {
     if (!config.ignore.has(name) && !config.roots.has(name)) {
       violations.push(violation("UNEXPECTED_ROOT_ENTRY", name, "entry is not one of the declared roots"));
@@ -161,9 +187,11 @@ function parseArguments(argv) {
   return options;
 }
 
-// File names are untrusted: escape control characters so they cannot break lines or drive the terminal.
+// File names are untrusted: escape backslashes, control, bidi and line-separator characters so a
+// name can neither break lines, reorder text, drive the terminal nor look like another name.
 function printable(text) {
-  return String(text).replace(/[\u0000-\u001f\u007f-\u009f]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return String(text).replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
+    (character) => (character === "\\" ? "\\\\" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`));
 }
 
 function formatText(report) {
@@ -185,10 +213,10 @@ async function main(argv = process.argv.slice(2)) {
     return 0;
   }
   try {
-    const absoluteRoot = path.resolve(options.root);
-    const report = await rootIsPhysicalDirectory(absoluteRoot)
+    const absoluteRoot = await physicalRoot(options.root);
+    const report = absoluteRoot
       ? await auditWorkspace(absoluteRoot, await loadConfig(options.config ?? path.join(absoluteRoot, CONFIG_NAME)))
-      : rootFailure(absoluteRoot);
+      : rootFailure(path.resolve(options.root));
     process.stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : formatText(report));
     return report.status === "PASS" ? 0 : 1;
   } catch (error) {
@@ -197,9 +225,10 @@ async function main(argv = process.argv.slice(2)) {
   }
 }
 
-// realpath: npm/npx start the CLI through a bin symlink. An unresolvable entry path means "imported".
+// Compare real paths on both sides: npm/npx start the CLI through a bin symlink, and with
+// --preserve-symlinks-main the module URL keeps that link. An unresolvable entry path means "imported".
 function startedAsCli() {
-  try { return Boolean(process.argv[1]) && fileURLToPath(import.meta.url) === realpathSync(process.argv[1]); }
+  try { return Boolean(process.argv[1]) && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]); }
   catch { return false; }
 }
 
