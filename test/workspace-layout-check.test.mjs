@@ -138,12 +138,13 @@ test("CLI exit codes, JSON, argument and config errors", async (t) => {
   assert.match(result.stdout, /^PASS /);
 
   if (process.platform !== "win32") {
-    await writeFile(path.join(root, "tools", "line\nbreak.md"), "x");
+    await writeFile(path.join(root, "tools", "line\nbreak\u009b.md"), "x");
     result = run(["--root", root, "--json"]);
     assert.equal(result.status, 1);
-    assert.equal(JSON.parse(result.stdout).violations[0].path, "tools/line\nbreak.md");
+    assert.doesNotMatch(result.stdout, /\u009b/);
+    assert.equal(JSON.parse(result.stdout).violations[0].path, "tools/line\nbreak\u009b.md");
     result = run(["--root", root]);
-    assert.match(result.stdout, /tools\/line\\u000abreak\.md/);
+    assert.match(result.stdout, /tools\/line\\u000abreak\\u009b\.md/);
   }
   result = run(["--bo\u202egus\\u000a"]);
   assert.equal(result.status, 2);
@@ -199,9 +200,9 @@ test("CLI reports an invalid audit root the same way with or without a config", 
 test("CLI starts through a symlinked bin and stays silent when imported", async (t) => {
   const dir = await tree(clean);
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await symlink(cli, path.join(dir, "bin-link"));
+  await symlink(cli, path.join(dir, "bin-link.mjs"));
   for (const flags of [[], ["--preserve-symlinks-main"]]) {
-    const viaLink = spawnSync(process.execPath, [...flags, path.join(dir, "bin-link"), "--help"], { encoding: "utf8" });
+    const viaLink = spawnSync(process.execPath, [...flags, path.join(dir, "bin-link.mjs"), "--help"], { encoding: "utf8" });
     assert.equal(viaLink.status, 0);
     assert.match(viaLink.stdout, /^Usage:/);
   }

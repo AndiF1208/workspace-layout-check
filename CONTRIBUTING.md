@@ -1,6 +1,6 @@
 # Contributing
 
-Run the tests from the repository root with Node.js 18 or later installed.
+Run the tests from the repository root with Node.js 18.20 or later installed.
 
 ```sh
 npm test

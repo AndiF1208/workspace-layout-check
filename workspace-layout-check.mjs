@@ -203,8 +203,8 @@ function parseArguments(argv) {
   return options;
 }
 
-// File names are untrusted: escape backslashes, control, bidi and line-separator characters so a
-// name can neither break lines, reorder text, drive the terminal nor look like another name.
+// File names are untrusted: escape backslashes, control, bidi-control and line-separator characters so a
+// name cannot break lines or send terminal controls. --json skips the backslashes and newlines JSON wrote itself.
 function printable(text) {
   return String(text).replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
     (character) => (character === "\\" ? "\\\\" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`));
@@ -233,7 +233,7 @@ async function main(argv = process.argv.slice(2)) {
     const report = absoluteRoot
       ? await auditWorkspace(absoluteRoot, await loadConfig(options.config ?? path.join(absoluteRoot, CONFIG_NAME)))
       : rootFailure(path.resolve(options.root));
-    process.stdout.write(options.json ? `${JSON.stringify(report, null, 2)}\n` : formatText(report));
+    process.stdout.write(options.json ? `${JSON.stringify(report, null, 2).replace(/[^\\\n]+/g, printable)}\n` : formatText(report));
     return report.status === "PASS" ? 0 : 1;
   } catch (error) {
     process.stderr.write(`${printable(error.message)}\n`);
