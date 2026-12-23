@@ -81,7 +81,7 @@ Put a `workspace-layout.json` in the folder you want to audit, or pass `--config
 | `roots.<name>: null` | The root must exist. Its contents are not checked. |
 | `roots.<name>: {}` | Its contents are checked: subfolders allowed, no files, no symlinks. |
 | `allowFiles` | File names allowed directly inside that root. |
-| `namePattern` | JavaScript regular expression (`u` flag) tested against every subfolder name. Use `^` and `$` to match the whole name. |
+| `namePattern` | JavaScript regular expression (`u` flag) tested against subfolder names that appear in neither `ignore` nor `allowNames`. Use `^` and `$` to match the whole name. |
 | `allowNames` | Subfolder names accepted even if they don't match `namePattern`. |
 
 Unknown keys are rejected, so a typo such as `namePatern` fails with exit code `2` instead of silently disabling a check. Names are matched exactly as the file system lists them, so on a case-insensitive volume a folder named `Apps` does not satisfy a declared `apps`.
