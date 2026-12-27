@@ -125,7 +125,9 @@ async function physicalRoot(root) {
   if (!top?.isDirectory()) return null;
   if (process.platform !== "win32") {
     // A terminal slash or "/." can make lstat follow the final symlink.
-    const namedRoot = root.replace(/(?:\/\.?)+$/, "");
+    let end = root.length;
+    while (root.endsWith("/", end) || root.endsWith("/.", end)) end = root.lastIndexOf("/", end - 1);
+    const namedRoot = root.slice(0, end);
     if (namedRoot && namedRoot !== root && !(await identity(namedRoot))?.isDirectory()) return null;
   }
   return realpath(root);

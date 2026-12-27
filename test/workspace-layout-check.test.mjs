@@ -87,7 +87,7 @@ test("a POSIX root suffix does not make a symlink physical", { skip: process.pla
   const root = await tree({ real: "dir", link: "link:real" });
   t.after(() => rm(root, { recursive: true, force: true }));
   const config = parseConfig({ roots: {} });
-  for (const suffix of ["/", "/.", "/./"]) {
+  for (const suffix of ["/", "/.", "/./", "/".repeat(400), "/.".repeat(200)]) {
     const report = await auditWorkspace(path.join(root, "link") + suffix, config);
     assert.equal(report.violations[0]?.code, "ROOT_NOT_PHYSICAL_DIRECTORY");
   }
